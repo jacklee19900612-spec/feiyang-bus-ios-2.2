@@ -1,0 +1,82 @@
+name: Build unsigned iOS IPA
+
+# 手動觸發（Actions 分頁撳 Run workflow）；push 去 main 都會自動跑。
+"on":
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-unsigned-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build unsigned IPA (macOS)
+    # macos-latest 係 GitHub 目前最新穩定 macOS runner 標籤，
+    # 內置 Xcode；iOS 16 deployment target 喺新 Xcode 仍然支援。
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -list -project SiuSauBus.xcodeproj
+
+      - name: Build (Release, unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project SiuSauBus.xcodeproj \
+            -scheme SiuSauBus \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/SiuSauBus.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Expected app not found at $APP_PATH; searching DerivedData..."
+            APP_PATH="$(find build/DerivedData -type d -name 'SiuSauBus.app' -path '*Release-iphoneos*' | head -n 1)"
+          fi
+          if [ -z "${APP_PATH:-}" ] || [ ! -d "$APP_PATH" ]; then
+            echo "::error::SiuSauBus.app not found. Directory listing for debugging:"
+            find build -maxdepth 6 -print || true
+            exit 1
+          fi
+          if [ ! -f "$APP_PATH/SiuSauBus" ]; then
+            echo "::error::Executable missing inside $APP_PATH"
+            ls -la "$APP_PATH"
+            exit 1
+          fi
+          echo "Packaging $APP_PATH"
+          rm -rf Payload SiuSauBus-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload SiuSauBus-unsigned.ipa
+          ls -lh SiuSauBus-unsigned.ipa
+          unzip -l SiuSauBus-unsigned.ipa | head -n 50
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SiuSauBus-unsigned-ipa
+          path: SiuSauBus-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
